@@ -83,6 +83,8 @@ see [DEVELOPMENT.md](DEVELOPMENT.md#markdown-soft-wrapping-in-the-ide) for how t
 - Without `-Xplugin`, the compiler loads every `CompilerPluginRegistrar` of the classpath of the host (`loadPluginsFromClassloader`), with it only the given ones —
   so the session lists all of its plugins, and a test without a plugin gives `-Xplugin` an empty directory.
 - `compile` drops the warnings of a successful snippet (`asSuccess()` without reports), they are read from the message collector instead.
+- `compile` succeeds although a compiler plugin transforming the IR reported an error to the message collector, and keeps the snippet as the last compiled one,
+  which would be evaluated before the next snippet — so both the history and `lastCompiledSnippet` are rolled back by the session, see `compileOrRollBack`.
 - `compile` may throw instead of returning a failure, e.g. on a backend crash, also an `Error`, like a `StackOverflowError` of the parser on deeply nested parentheses.
 - `providedProperties` are not resolved by the K2 REPL — the dependencies are declared by a generated first snippet instead.
 - The snippet classes carry no nullability annotations (`@NotNull`), unlike regular Kotlin classes, so the nullability of a property has to be read by kotlin-reflect — see `UninitializedProperties.keep`.

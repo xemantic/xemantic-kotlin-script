@@ -56,8 +56,8 @@ public abstract interface class com/xemantic/kotlin/script/ScriptSession : java/
 }
 
 public final class com/xemantic/kotlin/script/ScriptSessionKt {
-	public static final fun ScriptSession (Ljava/util/List;Lkotlinx/coroutines/CoroutineDispatcher;)Lcom/xemantic/kotlin/script/ScriptSession;
+	public static final fun ScriptSession (Ljava/util/List;Lkotlinx/coroutines/CoroutineDispatcher;Ljava/util/List;Ljava/util/List;)Lcom/xemantic/kotlin/script/ScriptSession;
 	public static final fun ScriptSession (Lkotlin/jvm/functions/Function1;)Lcom/xemantic/kotlin/script/ScriptSession;
-	public static synthetic fun ScriptSession$default (Ljava/util/List;Lkotlinx/coroutines/CoroutineDispatcher;ILjava/lang/Object;)Lcom/xemantic/kotlin/script/ScriptSession;
+	public static synthetic fun ScriptSession$default (Ljava/util/List;Lkotlinx/coroutines/CoroutineDispatcher;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Lcom/xemantic/kotlin/script/ScriptSession;
 }
 

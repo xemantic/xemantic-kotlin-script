@@ -143,6 +143,10 @@ ScriptSession {
   which the compiler reports.
   The body is made suspending by the compiler plugin of `xemantic-kotlin-script-compiler-plugin`, a dependency of this library,
   see [the design](docs/suspend-snippets.md).
+* Further compiler plugins are applied to the snippets with `ScriptSession(compilerPlugins = listOf(File("plugin.jar")))`,
+  and further arguments of the compiler with `compilerOptions = listOf("-opt-in=...")`.
+  A plugin has to be built for the Kotlin version of this library.
+  An error it reports fails the snippet, with the offending line, like an error of the compiler.
 * The snippets are received by the `ScriptScope`, a `CoroutineScope` living as long as the session, with a supervisor job:
   * `launch { ... }` starts a coroutine which keeps running after the snippet,
     on `Dispatchers.Default`, or the `dispatcher` given to `ScriptSession`,

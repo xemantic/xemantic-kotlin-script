@@ -42,6 +42,7 @@ import org.jetbrains.kotlin.com.intellij.openapi.util.Disposer
 import org.jetbrains.kotlin.config.JvmTarget
 import org.jetbrains.kotlin.scripting.compiler.plugin.impl.K2ReplCompiler
 import org.jetbrains.kotlin.scripting.compiler.plugin.impl.ScriptDiagnosticsMessageCollector
+import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -62,6 +63,7 @@ import kotlin.script.experimental.api.ResultValue
 import kotlin.script.experimental.api.ResultWithDiagnostics
 import kotlin.script.experimental.api.CompiledSnippet
 import kotlin.script.experimental.api.ScriptCompilationConfiguration
+import kotlin.script.experimental.api.SourceCode
 import kotlin.script.experimental.api.repl
 import kotlin.script.experimental.host.ScriptingHostConfiguration
 import kotlin.script.experimental.jvm.defaultJvmScriptingHostConfiguration
@@ -192,20 +194,26 @@ public interface ScriptSession : AutoCloseable {
  *
  * @param properties the values provided to the snippets as the properties of the session.
  * @param dispatcher the dispatcher of the coroutines launched by the snippets, see [ScriptScope].
- * @throws IllegalArgumentException if the [properties] have duplicate, or reserved, names.
+ * @param compilerPlugins the jars, or directories, of the compiler plugins applied to the snippets, besides the ones of this library.
+ * They have to be built for the Kotlin version of this library, and an error reported by a plugin fails the compilation of the snippet.
+ * @param compilerOptions the additional arguments of the compiler of the snippets, like `-opt-in=...`, except for `-Xplugin`.
+ * @throws IllegalArgumentException if the [properties] have duplicate, or reserved, names,
+ * if any of the [compilerPlugins] does not exist, or if the [compilerOptions] have `-Xplugin`.
  */
 public fun ScriptSession(
     properties: List<ScriptProperty<*>> = emptyList(),
-    dispatcher: CoroutineDispatcher = Dispatchers.Default
-): ScriptSession = DefaultScriptSession(properties, dispatcher)
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    compilerPlugins: List<File> = emptyList(),
+    compilerOptions: List<String> = emptyList()
+): ScriptSession = DefaultScriptSession(properties, dispatcher, compilerPlugins, compilerOptions)
 
 /**
  * The paths of the compiler plugins of the snippets, dependencies of this library:
  * the one making the body of a snippet suspending, see [SnippetEvaluator],
  * and the Kotlin serialization one, so that a `@Serializable` class of a snippet gets its serializer.
  */
-private val compilerPlugins: List<String> by lazy {
-    suspendSnippetPluginRoots.map { it.path } + java.io.File(
+private val ownCompilerPlugins: List<String> by lazy {
+    suspendSnippetPluginRoots.map { it.path } + File(
         org.jetbrains.kotlinx.serialization.compiler.extensions.SerializationComponentRegistrar::class.java
             .protectionDomain.codeSource.location.toURI()
     ).path
@@ -218,7 +226,7 @@ private val reservedNames = setOf("coroutineContext", "isActive")
  * The [ScriptSession], with the thread of its snippets run by the single thread [executor] created with the given thread factory,
  * and a caller which would resume in place, on that thread, resumed from the [resumeExecutor] instead, see [ScriptSession.execute].
  *
- * The parameters after the [dispatcher] are the seams of the tests, passed by name,
+ * The parameters after the [compilerOptions] are the seams of the tests, passed by name,
  * where the last one, which a trailing lambda would be passed to, is the [newReplDisposable],
  * so a lambda meant for the [executor] does not compile there.
  *
@@ -228,6 +236,8 @@ private val reservedNames = setOf("coroutineContext", "isActive")
 internal class DefaultScriptSession(
     private val properties: List<ScriptProperty<*>>,
     dispatcher: CoroutineDispatcher,
+    private val compilerPlugins: List<File> = emptyList(),
+    private val compilerOptions: List<String> = emptyList(),
     private val resumeExecutor: Executor = Dispatchers.Default.asExecutor(),
     executor: (ThreadFactory) -> ExecutorService = Executors::newSingleThreadExecutor,
     private val newReplDisposable: (name: String) -> Disposable = Disposer::newDisposable
@@ -239,6 +249,11 @@ internal class DefaultScriptSession(
             require(name !in reservedNames) {
                 "Reserved property name: $name - it is a member of the ScriptScope receiving the snippets"
             }
+        }
+        // the compiler ignores a missing one
+        compilerPlugins.forEach { require(it.exists()) { "No such compiler plugin: $it" } }
+        compilerOptions.forEach {
+            require(!it.startsWith("-Xplugin")) { "Give a compiler plugin by compilerPlugins instead of: $it" }
         }
     }
 
@@ -330,7 +345,11 @@ internal class DefaultScriptSession(
                 jvmTarget(scriptJvmTarget(System.getProperty("java.specification.version")))
             }
             // the plugins of the snippets, listed, as the compiler would load every plugin of the classpath otherwise
-            compilerOptions("-Xplugin=${compilerPlugins.joinToString(",")}")
+            compilerOptions(
+                listOf(
+                    "-Xplugin=${(ownCompilerPlugins + this@DefaultScriptSession.compilerPlugins.map { it.path }).joinToString(",")}"
+                ) + this@DefaultScriptSession.compilerOptions
+            )
             implicitReceivers(ScriptScope::class)
             // the snippets can launch coroutines, and declare dependencies, without imports
             defaultImports(DependsOn::class, Repository::class)
@@ -350,20 +369,22 @@ internal class DefaultScriptSession(
         /** Collects the warnings, which the compilation does not return with the compiled snippet. */
         val messageCollector = ScriptDiagnosticsMessageCollector(null)
 
-        val compiler = K2ReplCompiler(
-            K2ReplCompiler.createCompilationState(
-                messageCollector,
-                disposable,
-                compilationConfiguration,
-                ScriptingHostConfiguration(defaultJvmScriptingHostConfiguration) {
-                    repl {
-                        // rolls back a snippet which failed to compile itself, so the next snippets do not see its declarations
-                        firReplHistoryProvider(FirReplHistoryProviderImpl())
-                        isReplSnippetSource { _, _ -> true }
-                    }
+        private val history = FirReplHistoryProviderImpl()
+
+        private val compilationState = K2ReplCompiler.createCompilationState(
+            messageCollector,
+            disposable,
+            compilationConfiguration,
+            ScriptingHostConfiguration(defaultJvmScriptingHostConfiguration) {
+                repl {
+                    // the compiler rolls back a snippet which failed to compile itself, so the next snippets do not see its declarations
+                    firReplHistoryProvider(history)
+                    isReplSnippetSource { _, _ -> true }
                 }
-            )
+            }
         )
+
+        val compiler = K2ReplCompiler(compilationState)
 
         /** Compiles and evaluates the [snippet] of this [name], cancelled together with the [callerJob]. */
         suspend fun compileAndEvaluate(
@@ -400,7 +421,7 @@ internal class DefaultScriptSession(
             name: String
         ): Compilation {
             val result = try {
-                compiler.compile(listOf(snippet.toScriptSource(name)), compilationConfiguration)
+                compileOrRollBack(snippet.toScriptSource(name))
             } catch (e: Throwable) {
                 if (e.isFatal) {
                     // otherwise the next snippet would see the dependencies of this one
@@ -419,6 +440,23 @@ internal class DefaultScriptSession(
                 )
             }
             return conclude(result)
+        }
+
+        /**
+         * Compiles the [snippet], failing also on an error of a compiler plugin.
+         * A plugin transforming the IR reports it to the [messageCollector], which the compiler does not check then,
+         * so it takes the snippet for a compiled one, to be seen by the next snippets, and evaluated before them.
+         */
+        private suspend fun compileOrRollBack(
+            snippet: SourceCode
+        ): ResultWithDiagnostics<LinkedSnippet<CompiledSnippet>> {
+            val earlierSnippets = history.getSnippets().toSet()
+            val lastCompiledSnippet = compilationState.lastCompiledSnippet
+            val result = compiler.compile(listOf(snippet), compilationConfiguration)
+            if (result is ResultWithDiagnostics.Failure || !messageCollector.hasErrors()) return result
+            history.removeSnippets(history.getSnippets().filter { it !in earlierSnippets })
+            compilationState.lastCompiledSnippet = lastCompiledSnippet
+            return ResultWithDiagnostics.Failure(messageCollector.diagnostics.toList())
         }
 
         /**
